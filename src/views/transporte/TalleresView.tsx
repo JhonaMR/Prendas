@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../../services/api';
 import { User, UserRole } from '../../types';
 import TalleresImportModal from '../../components/TalleresImportModal';
@@ -64,6 +64,9 @@ const TalleresView: React.FC<TalleresViewProps> = ({ onVolver, user }) => {
   const { isDark } = useDarkMode();
   const [talleres, setTalleres] = useState<Taller[]>([]);
   const [modalImport, setModalImport] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [busqueda, setBusqueda] = useState('');
   const esSoporte = (user?.role as string)?.trim().toLowerCase() === 'soporte';
   const paginacion = usePagination(1, 30);
@@ -71,6 +74,121 @@ const TalleresView: React.FC<TalleresViewProps> = ({ onVolver, user }) => {
   useEffect(() => {
     (api as any).getTalleres().then((data: Taller[]) => setTalleres(data));
   }, []);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const exportTalleresExcel = async (filtro: 'todos' | 'activo' | 'inactivo') => {
+    setExportMenuOpen(false);
+    const lista = filtro === 'todos' ? talleres : talleres.filter(t => t.estado === filtro);
+    if (lista.length === 0) {
+      alert('No hay talleres que coincidan con el filtro seleccionado.');
+      return;
+    }
+
+    setExporting(true);
+    try {
+      const ExcelJS = await import('exceljs');
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Talleres');
+
+      const filtroLabel = filtro === 'todos' ? 'Todos' : filtro === 'activo' ? 'Activos' : 'Inactivos';
+
+      // Título
+      ws.mergeCells('A1:G1');
+      const titleCell = ws.getCell('A1');
+      titleCell.value = 'INFORME DE TALLERES';
+      titleCell.font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+      titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+      titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getRow(1).height = 28;
+
+      // Subtítulo
+      ws.mergeCells('A2:G2');
+      const subtitleCell = ws.getCell('A2');
+      subtitleCell.value = `Generado: ${new Date().toLocaleDateString('es')}  |  Filtro: ${filtroLabel}  |  Total talleres: ${lista.length}`;
+      subtitleCell.font = { italic: true, size: 10, color: { argb: 'FF475569' } };
+      subtitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      subtitleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getRow(2).height = 20;
+
+      ws.addRow([]);
+
+      // Encabezados
+      const headers = ['Taller', 'Celular', 'Dirección', 'Sector', 'Estado', 'P. Carro', 'P. Moto'];
+      const headerRow = ws.addRow(headers);
+      headerRow.height = 22;
+      headerRow.eachCell(cell => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF475569' } };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF334155' } },
+          bottom: { style: 'thin', color: { argb: 'FF334155' } },
+        };
+      });
+
+      const widths = [30, 16, 36, 20, 14, 15, 15];
+      widths.forEach((w, idx) => { ws.getColumn(idx + 1).width = w; });
+
+      ws.views = [{ state: 'frozen', ySplit: 4 }];
+      ws.autoFilter = { from: 'A4', to: 'G4' };
+
+      lista.forEach((t, i) => {
+        const pCarro = t.PrecioCarro && !isNaN(Number(t.PrecioCarro)) ? Number(t.PrecioCarro) : null;
+        const pMoto = t.PrecioMoto && !isNaN(Number(t.PrecioMoto)) ? Number(t.PrecioMoto) : null;
+
+        const r = ws.addRow([
+          t.nombre,
+          t.celular || '',
+          t.direccion || '',
+          t.sector || '',
+          t.estado === 'activo' ? 'Activo' : 'Inactivo',
+          pCarro,
+          pMoto,
+        ]);
+
+        const zebra = i % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+        r.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+          cell.alignment = {
+            horizontal: colNumber === 1 || colNumber === 3 ? 'left' : 'center',
+            vertical: 'middle',
+          };
+          cell.border = { bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } } };
+        });
+
+        const estadoCell = r.getCell(5);
+        estadoCell.font = { bold: true, color: { argb: t.estado === 'activo' ? 'FF15803D' : 'FF64748B' } };
+        estadoCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: t.estado === 'activo' ? 'FFDCFCE7' : 'FFF1F5F9' } };
+
+        if (pCarro !== null) r.getCell(6).numFmt = '$ #,##0';
+        if (pMoto !== null) r.getCell(7).numFmt = '$ #,##0';
+      });
+
+      const buf = await wb.xlsx.writeBuffer();
+      const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Talleres_${filtroLabel}_${Date.now()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      alert('Error al generar Excel');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const talleresFiltrados = useMemo(() => {
     if (!busqueda.trim()) return talleres;
@@ -165,6 +283,60 @@ const TalleresView: React.FC<TalleresViewProps> = ({ onVolver, user }) => {
               Importar Excel
             </button>
           )}
+          <div className="relative" ref={exportMenuRef}>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => setExportMenuOpen(prev => !prev)}
+              className={`flex items-center gap-2 font-bold px-4 py-2.5 rounded-xl text-sm transition-colors duration-300 shadow-sm disabled:opacity-50 ${
+                isDark
+                  ? 'bg-violet-600 hover:bg-violet-700 text-white'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+              }`}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+              </svg>
+              {exporting ? 'Exportando...' : 'Exportar'}
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className={`w-3.5 h-3.5 transition-transform duration-200 ${exportMenuOpen ? 'rotate-180' : ''}`}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
+
+            {exportMenuOpen && (
+              <div className={`absolute right-0 mt-2 w-44 rounded-2xl shadow-xl border z-50 overflow-hidden py-1 ${
+                isDark ? 'bg-[#4a3a63] border-violet-600 text-violet-100' : 'bg-white border-slate-200 text-slate-700'
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => exportTalleresExcel('todos')}
+                  className={`w-full text-left px-4 py-2.5 text-sm font-semibold transition-colors ${
+                    isDark ? 'hover:bg-violet-700/50' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportTalleresExcel('activo')}
+                  className={`w-full text-left px-4 py-2.5 text-sm font-semibold transition-colors ${
+                    isDark ? 'hover:bg-violet-700/50 text-green-300' : 'hover:bg-green-50 text-green-700'
+                  }`}
+                >
+                  Activos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportTalleresExcel('inactivo')}
+                  className={`w-full text-left px-4 py-2.5 text-sm font-semibold transition-colors ${
+                    isDark ? 'hover:bg-violet-700/50 text-violet-300' : 'hover:bg-slate-50 text-slate-500'
+                  }`}
+                >
+                  Inactivos
+                </button>
+              </div>
+            )}
+          </div>
           <div className="relative">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"
               className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-300 ${isDark ? 'text-violet-500' : 'text-slate-400'}`}>

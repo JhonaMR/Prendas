@@ -70,6 +70,23 @@ interface ProductoEnProcesoViewProps {
 
 const toNum = (v: string) => parseFloat(v) || 0;
 
+const parseOptionalNum = (v: string): number | null => {
+  if (v === undefined || v === null || String(v).trim() === '') return null;
+  const n = Number(v);
+  return isNaN(n) ? null : n;
+};
+
+const extractYear = (fecha: string): string | null => {
+  if (!fecha) return null;
+  const trimmed = fecha.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-\d{2}-\d{2}/);
+  if (isoMatch) return isoMatch[1];
+  const fourDigitMatch = trimmed.match(/\b(\d{4})\b/);
+  if (fourDigitMatch) return fourDigitMatch[1];
+  const d = new Date(trimmed);
+  return !isNaN(d.getTime()) ? String(d.getUTCFullYear()) : null;
+};
+
 const calcTotal = (row: LoteRow): number => {
   const salida = toNum(row.salida);
   const suma = toNum(row.entrega) + toNum(row.segundas) + toNum(row.vta) + toNum(row.cobrado) + toNum(row.incompleto);
@@ -292,6 +309,19 @@ const ProductoEnProcesoView: React.FC<ProductoEnProcesoViewProps> = ({ user }) =
   const [pendientesModalOpen, setPendientesModalOpen] = useState(false);
   const [efectividadModalOpen, setEfectividadModalOpen] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
+  const [exportExpanded, setExportExpanded] = useState(false);
+  const [exportYear, setExportYear] = useState('ALL');
+  const [exportOnlyEntregados, setExportOnlyEntregados] = useState('ALL'); // 'ALL' | 'ENTREGADOS' | 'PENDIENTES'
+
+  // Años disponibles en Fecha Remisión
+  const availableYears = useMemo(() => {
+    const yearsSet = new Set<string>();
+    rows.forEach(r => {
+      const year = extractYear(r.fechaRemision);
+      if (year) yearsSet.add(year);
+    });
+    return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
+  }, [rows]);
 
   // Lotes sin fecha de llegada
   const lotesPendientes = useMemo(() => rows.filter(r => !r.fechaLlegada && (r.confeccionista || r.remision || r.ref)), [rows]);
@@ -312,7 +342,6 @@ const ProductoEnProcesoView: React.FC<ProductoEnProcesoViewProps> = ({ user }) =
       ? Math.round(rotaciones.reduce((a, b) => a + b, 0) / rotaciones.length)
       : 0;
 
-    // Lotes sin fecha de llegada
     const sinLlegada = validRows.filter(r => !r.fechaLlegada);
     const lotesEnProceso = sinLlegada.length;
     const unidadesEnProceso = Math.ceil(sinLlegada.reduce((s, r) => s + toNum(r.salida), 0));
@@ -643,6 +672,185 @@ const ProductoEnProcesoView: React.FC<ProductoEnProcesoViewProps> = ({ user }) =
       document.body.removeChild(a); URL.revokeObjectURL(url);
       setPendientesModalOpen(false);
     } catch (e) {
+      alert('Error al generar Excel');
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
+
+  const generateExportExcel = async () => {
+    const exportRows = rows
+      .filter(r => {
+        const hasAnyContent = r.confeccionista || r.remision || r.ref || r.salida || r.fechaRemision || r.fechaLlegada;
+        if (!hasAnyContent) return false;
+        if (exportYear !== 'ALL' && extractYear(r.fechaRemision) !== exportYear) return false;
+        const hasFechaLlegada = Boolean(r.fechaLlegada && r.fechaLlegada.trim());
+        if (exportOnlyEntregados === 'ENTREGADOS' && !hasFechaLlegada) return false;
+        if (exportOnlyEntregados === 'PENDIENTES' && hasFechaLlegada) return false;
+        return true;
+      })
+      .sort((a, b) => b.remision.localeCompare(a.remision, undefined, { numeric: true, sensitivity: 'base' }));
+
+    if (exportRows.length === 0) {
+      alert('No hay registros que coincidan con los filtros seleccionados.');
+      return;
+    }
+
+    setGeneratingReport(true);
+    try {
+      const ExcelJS = await import('exceljs');
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Producto en Proceso');
+
+      const yearLabel = exportYear === 'ALL' ? 'Todos los años' : exportYear;
+      const statusLabel =
+        exportOnlyEntregados === 'ENTREGADOS'
+          ? 'Solo con fecha de llegada'
+          : exportOnlyEntregados === 'PENDIENTES'
+            ? 'Solo sin fecha de llegada'
+            : 'Todos (con y sin fecha)';
+
+      // Fila 1: Título del informe
+      ws.mergeCells('A1:S1');
+      const titleCell = ws.getCell('A1');
+      titleCell.value = 'INFORME - PRODUCTO EN PROCESO';
+      titleCell.font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+      titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF5B21B6' } };
+      titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getRow(1).height = 28;
+
+      // Fila 2: Subtítulo con filtros aplicados
+      ws.mergeCells('A2:S2');
+      const subtitleCell = ws.getCell('A2');
+      subtitleCell.value = `Generado: ${new Date().toLocaleDateString('es')}  |  Año remisión: ${yearLabel}  |  Fecha llegada: ${statusLabel}  |  Total registros: ${exportRows.length}`;
+      subtitleCell.font = { italic: true, size: 10, color: { argb: 'FF4C1D95' } };
+      subtitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5F3FF' } };
+      subtitleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.getRow(2).height = 20;
+
+      // Fila 3: Separador
+      ws.addRow([]);
+
+      // Fila 4: Encabezados de todas las columnas
+      const headers = [
+        'CONFECCIONISTA',
+        'REMISIÓN',
+        'REF',
+        'SALIDA',
+        'FECHA REMISIÓN',
+        'ENTREGA',
+        'SEGUNDAS',
+        'VTA',
+        'COBRADO',
+        'INCOMPLETO',
+        'TOTAL',
+        'FECHA LLEGADA',
+        'TALEGOS SALIDA',
+        'TALEGOS ENTREGA',
+        'TALEGOS TOTAL',
+        'MUESTRAS SALIDA',
+        'MUESTRAS ENTREGA',
+        'MUESTRAS TOTAL',
+        'ROTACIÓN (DÍAS)',
+      ];
+      const headerRow = ws.addRow(headers);
+      headerRow.height = 24;
+      headerRow.eachCell(cell => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7C3AED' } };
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+        cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF6D28D9' } },
+          bottom: { style: 'thin', color: { argb: 'FF6D28D9' } },
+          left: { style: 'thin', color: { argb: 'FF8B5CF6' } },
+          right: { style: 'thin', color: { argb: 'FF8B5CF6' } },
+        };
+      });
+
+      const widths = [30, 14, 12, 11, 16, 11, 11, 10, 11, 13, 11, 16, 15, 16, 15, 16, 17, 16, 16];
+      widths.forEach((w, idx) => {
+        ws.getColumn(idx + 1).width = w;
+      });
+
+      ws.views = [{ state: 'frozen', ySplit: 4 }];
+      ws.autoFilter = { from: 'A4', to: 'S4' };
+
+      exportRows.forEach((row, i) => {
+        const rowNum = i + 5;
+        const hasMainData = row.salida !== '' || row.entrega !== '';
+        const hasTalegos = row.talegosSalida !== '';
+        const hasMuestras = row.muestrasSalida !== '';
+        const rotacion = calcRotacion(row);
+        const totalVal = calcTotal(row);
+        const tTotalVal = calcTalegosTotal(row);
+        const mTotalVal = calcMuestrasTotal(row);
+
+        const excelRow = ws.addRow([
+          row.confeccionista,
+          row.remision,
+          row.ref,
+          parseOptionalNum(row.salida),
+          row.fechaRemision,
+          parseOptionalNum(row.entrega),
+          parseOptionalNum(row.segundas),
+          parseOptionalNum(row.vta),
+          parseOptionalNum(row.cobrado),
+          parseOptionalNum(row.incompleto),
+          hasMainData ? { formula: `D${rowNum}-(F${rowNum}+G${rowNum}+H${rowNum}+I${rowNum}+J${rowNum})` } : null,
+          row.fechaLlegada,
+          parseOptionalNum(row.talegosSalida),
+          parseOptionalNum(row.talegosEntrega),
+          hasTalegos ? { formula: `M${rowNum}-N${rowNum}` } : null,
+          parseOptionalNum(row.muestrasSalida),
+          parseOptionalNum(row.muestrasEntrega),
+          hasMuestras ? { formula: `P${rowNum}-Q${rowNum}` } : null,
+          rotacion !== '' ? Number(rotacion) : null,
+        ]);
+
+        const zebraColor = i % 2 === 0 ? 'FFFAF5FF' : 'FFFFFFFF';
+        excelRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraColor } };
+          cell.alignment = { horizontal: colNumber === 1 ? 'left' : 'center', vertical: 'middle' };
+          cell.border = {
+            bottom: { style: 'hair', color: { argb: 'FFE2E8F0' } },
+            left: { style: 'hair', color: { argb: 'FFE2E8F0' } },
+            right: { style: 'hair', color: { argb: 'FFE2E8F0' } },
+          };
+        });
+
+        const applyTotalStyle = (colIdx: number, val: number) => {
+          const c = excelRow.getCell(colIdx);
+          c.font = { bold: true, color: { argb: val === 0 ? 'FF166534' : val > 0 ? 'FF991B1B' : 'FF854D0E' } };
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: val === 0 ? 'FFDCFCE7' : val > 0 ? 'FFFEE2E2' : 'FFFEF9C3' } };
+          c.numFmt = '0';
+        };
+
+        if (hasMainData) applyTotalStyle(11, totalVal);
+        if (hasTalegos) applyTotalStyle(15, tTotalVal);
+        if (hasMuestras) applyTotalStyle(18, mTotalVal);
+      });
+
+      const buf = await wb.xlsx.writeBuffer();
+      const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const yearSlug = exportYear === 'ALL' ? 'Todos' : exportYear;
+      const statusSlug =
+        exportOnlyEntregados === 'ENTREGADOS'
+          ? 'Entregados'
+          : exportOnlyEntregados === 'PENDIENTES'
+            ? 'SinLlegada'
+            : 'Todos';
+      a.href = url;
+      a.download = `Producto_en_Proceso_${yearSlug}_${statusSlug}_${Date.now()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setReportModalOpen(false);
+      setExportExpanded(false);
+    } catch {
       alert('Error al generar Excel');
     } finally {
       setGeneratingReport(false);
@@ -1530,7 +1738,7 @@ const ProductoEnProcesoView: React.FC<ProductoEnProcesoViewProps> = ({ user }) =
       {reportModalOpen && ReactDOM.createPortal(
         <div
           className="fixed inset-0 bg-black/40 z-[9999] flex items-center justify-center p-4"
-          onMouseDown={() => setReportModalOpen(false)}
+          onMouseDown={() => !generatingReport && setReportModalOpen(false)}
         >
           <div
             className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden"
@@ -1588,16 +1796,103 @@ const ProductoEnProcesoView: React.FC<ProductoEnProcesoViewProps> = ({ user }) =
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
                 </svg>
               </button>
+
+              {/* Botón y Sección Expandible: Exportar informe */}
+              <div className={`rounded-2xl border-2 transition-all overflow-hidden ${exportExpanded ? 'border-indigo-300 bg-indigo-50/40 shadow-sm' : 'border-slate-100 hover:border-indigo-300 hover:bg-indigo-50/30'}`}>
+                <button
+                  type="button"
+                  onClick={() => setExportExpanded(!exportExpanded)}
+                  className="w-full flex items-center gap-4 p-4 text-left transition-colors"
+                >
+                  <div className="w-11 h-11 bg-indigo-100 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors">
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-indigo-600">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                    </svg>
+                  </div>
+                  <div>
+                    <p className="font-bold text-slate-800 text-sm">Exportar informe</p>
+                    <p className="text-xs text-slate-400 mt-0.5">Descargar listado completo a Excel con filtros</p>
+                  </div>
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className={`w-4 h-4 text-slate-300 ml-auto transition-transform duration-200 ${exportExpanded ? 'rotate-90 text-indigo-500' : ''}`}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+                  </svg>
+                </button>
+
+                {/* Controles expandibles */}
+                {exportExpanded && (
+                  <div className="px-4 pb-4 pt-1 border-t border-indigo-100/80 mt-1 animate-fadeIn">
+                    <p className="text-[11px] font-semibold text-indigo-900/70 uppercase tracking-wider mb-2.5">Filtros de exportación</p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {/* Selector de Año */}
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">Año remisión</label>
+                        <select
+                          value={exportYear}
+                          onChange={e => setExportYear(e.target.value)}
+                          className="w-full text-xs bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-700 font-medium focus:outline-none focus:border-indigo-400 shadow-sm"
+                        >
+                          <option value="ALL">Todos los años</option>
+                          {availableYears.map(yr => (
+                            <option key={yr} value={yr}>{yr}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Selector de Estado de Entrega */}
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">Fecha llegada</label>
+                        <select
+                          value={exportOnlyEntregados}
+                          onChange={e => setExportOnlyEntregados(e.target.value)}
+                          className="w-full text-xs bg-white border border-slate-200 rounded-xl px-3 py-2 text-slate-700 font-medium focus:outline-none focus:border-indigo-400 shadow-sm"
+                        >
+                          <option value="ALL">Todos (con y sin fecha)</option>
+                          <option value="ENTREGADOS">Solo con fecha de llegada</option>
+                          <option value="PENDIENTES">Solo sin fecha de llegada</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Footer */}
             <div className="px-6 pb-6">
-              <button
-                onClick={() => setReportModalOpen(false)}
-                className="w-full py-2.5 text-sm text-slate-500 hover:text-slate-700 font-semibold transition-colors"
-              >
-                Cancelar
-              </button>
+              {exportExpanded ? (
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={generateExportExcel}
+                    disabled={generatingReport}
+                    className="flex-1 py-2.5 px-4 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold text-sm rounded-xl shadow-md shadow-violet-200 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                    </svg>
+                    {generatingReport ? 'Generando...' : 'Generar'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={generatingReport}
+                    onClick={() => {
+                      setReportModalOpen(false);
+                      setExportExpanded(false);
+                    }}
+                    className="py-2.5 px-5 text-sm text-slate-500 hover:text-slate-700 font-semibold rounded-xl hover:bg-slate-100 transition-colors disabled:opacity-50"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(false)}
+                  className="w-full py-2.5 text-sm text-slate-500 hover:text-slate-700 font-semibold transition-colors"
+                >
+                  Cancelar
+                </button>
+              )}
             </div>
           </div>
         </div>,

@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { DeliveryDate } from '../types';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
 import TextAutocomplete from './TextAutocomplete';
 
 interface DeliveryDatesExportModalProps {
