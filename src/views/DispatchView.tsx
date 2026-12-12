@@ -1,5 +1,5 @@
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { User, UserRole, Client, Dispatch, ItemEntry, AppState, Reference } from '../types';
 import ScannerSimulator from '../components/ScannerSimulator';
 import { Icons } from '../constants';
@@ -36,6 +36,18 @@ const formatDateDisplay = (dateString: string): string => {
   return dateString;
 };
 
+const getDispatchYear = (dateString: string): string | null => {
+  if (!dateString) return null;
+  if (dateString.includes('T') && dateString.includes('Z')) {
+    const d = new Date(dateString);
+    if (!isNaN(d.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric' }).format(d);
+    }
+  }
+  const match = dateString.match(/^(\d{4})/);
+  return match ? match[1] : null;
+};
+
 interface DispatchViewProps {
   user: User;
   clients: Client[];
@@ -55,6 +67,11 @@ const DispatchView: React.FC<DispatchViewProps> = ({ user, clients, dispatches, 
   const [isDispatching, setIsDispatching] = useState(false);
   const [editingDisp, setEditingDisp] = useState<Dispatch | null>(null);
   const [historySearch, setHistorySearch] = useState('');
+  const [historyYear, setHistoryYear] = useState<string>('ALL');
+  const [historyCorreriaId, setHistoryCorreriaId] = useState<string>('');
+  const [historyCorreriaSearch, setHistoryCorreriaSearch] = useState<string>('');
+  const [showHistoryCorreriaDropdown, setShowHistoryCorreriaDropdown] = useState<boolean>(false);
+  const historyCorreriaRef = useRef<HTMLDivElement>(null);
   const dispatchesPagination = usePagination(1, 20);
 
   // Dark mode palette
@@ -262,7 +279,49 @@ const DispatchView: React.FC<DispatchViewProps> = ({ user, clients, dispatches, 
     }
   };
 
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (historyCorreriaRef.current && !historyCorreriaRef.current.contains(e.target as Node)) {
+        setShowHistoryCorreriaDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const availableDispatchYears = useMemo(() => {
+    const years = new Set<string>();
+    dispatches.forEach(d => {
+      const y = getDispatchYear(d.createdAt);
+      if (y) years.add(y);
+    });
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [dispatches]);
+
+  const correriasForSelectedYear = useMemo(() => {
+    if (historyYear === 'ALL') return [];
+    const correriaIdsInYear = new Set(
+      dispatches
+        .filter(d => getDispatchYear(d.createdAt) === historyYear && d.correriaId)
+        .map(d => d.correriaId)
+    );
+    return correrias
+      .filter(c => correriaIdsInYear.has(c.id))
+      .filter(c => !c.year || String(c.year) === historyYear)
+      .filter(c => !historyCorreriaSearch.trim() || `${c.name} ${c.year || ''}`.toLowerCase().includes(historyCorreriaSearch.toLowerCase()));
+  }, [dispatches, correrias, historyYear, historyCorreriaSearch]);
+
   const filteredDispatches = dispatches.filter(d => {
+    if (historyYear !== 'ALL' && getDispatchYear(d.createdAt) !== historyYear) return false;
+    if (historyYear !== 'ALL') {
+      if (historyCorreriaId) {
+        if (d.correriaId !== historyCorreriaId) return false;
+      } else if (historyCorreriaSearch.trim()) {
+        const corr = correrias.find(c => c.id === d.correriaId);
+        const q = historyCorreriaSearch.toLowerCase();
+        if (!corr || !`${corr.name} ${corr.year || ''}`.toLowerCase().includes(q)) return false;
+      }
+    }
     if (!historySearch.trim()) return true;
     const client = clients.find(c => c.id === d.clientId);
     const search = historySearch.toLowerCase();
@@ -504,21 +563,109 @@ const DispatchView: React.FC<DispatchViewProps> = ({ user, clients, dispatches, 
             <h2 className={`text-3xl sm:text-4xl font-black tracking-tighter transition-colors duration-300 ${isDark ? 'text-violet-50' : 'text-slate-800'}`}>Despachos</h2>
             <p className={`font-medium text-sm sm:text-base transition-colors duration-300 ${isDark ? 'text-violet-400' : 'text-slate-400'}`}>Gestiona la salida de mercancía</p>
           </div>
-          <div className="flex-1 max-w-md">
-            <div className="relative">
-              <input 
-                type="text" 
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Buscar despacho por cliente o ID..."
-                className={`w-full px-6 py-4 rounded-[24px] font-bold text-sm shadow-sm transition-all transition-colors duration-300 ${isDark ? 'bg-[#4a3a63] text-violet-100 placeholder-violet-600 border border-violet-600 focus:ring-4 focus:ring-violet-400' : 'bg-white text-slate-900 placeholder-slate-400 border border-slate-200 focus:ring-4 focus:ring-blue-100'}`}
-              />
-              <div className={`absolute right-4 top-1/2 -translate-y-1/2 transition-colors duration-300 ${isDark ? 'text-violet-600' : 'text-slate-300'}`}>
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-                </svg>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+            <div className="flex-1 max-w-md">
+              <div className="relative">
+                <input 
+                  type="text" 
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Buscar despacho por cliente o ID..."
+                  className={`w-full px-6 py-4 rounded-[24px] font-bold text-sm shadow-sm transition-all transition-colors duration-300 ${isDark ? 'bg-[#4a3a63] text-violet-100 placeholder-violet-600 border border-violet-600 focus:ring-4 focus:ring-violet-400' : 'bg-white text-slate-900 placeholder-slate-400 border border-slate-200 focus:ring-4 focus:ring-blue-100'}`}
+                />
+                <div className={`absolute right-4 top-1/2 -translate-y-1/2 transition-colors duration-300 ${isDark ? 'text-violet-600' : 'text-slate-300'}`}>
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
+                  </svg>
+                </div>
               </div>
             </div>
+
+            {/* Selector de Año */}
+            <select
+              value={historyYear}
+              onChange={(e) => {
+                setHistoryYear(e.target.value);
+                setHistoryCorreriaId('');
+                setHistoryCorreriaSearch('');
+                setShowHistoryCorreriaDropdown(false);
+              }}
+              className={`px-5 py-4 rounded-[24px] font-bold text-sm shadow-sm transition-all focus:outline-none ${
+                isDark
+                  ? 'bg-[#4a3a63] text-violet-100 border border-violet-600 focus:ring-4 focus:ring-violet-400'
+                  : 'bg-white text-slate-800 border border-slate-200 focus:ring-4 focus:ring-blue-100'
+              }`}
+            >
+              <option value="ALL">Todos los años</option>
+              {availableDispatchYears.map(yr => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+
+            {/* Autocompletar Correría (solo visible cuando se selecciona un año) */}
+            {historyYear !== 'ALL' && (
+              <div className="relative flex-1 max-w-xs" ref={historyCorreriaRef}>
+                <input
+                  type="text"
+                  value={historyCorreriaSearch}
+                  onFocus={() => setShowHistoryCorreriaDropdown(true)}
+                  onChange={(e) => {
+                    setHistoryCorreriaSearch(e.target.value);
+                    setHistoryCorreriaId('');
+                    setShowHistoryCorreriaDropdown(true);
+                  }}
+                  placeholder={`Correría (${historyYear})...`}
+                  className={`w-full px-5 py-4 rounded-[24px] font-bold text-sm shadow-sm transition-all focus:outline-none ${
+                    isDark
+                      ? 'bg-[#4a3a63] text-violet-100 placeholder-violet-500 border border-violet-600 focus:ring-4 focus:ring-violet-400'
+                      : 'bg-white text-slate-900 placeholder-slate-400 border border-slate-200 focus:ring-4 focus:ring-blue-100'
+                  }`}
+                />
+                {historyCorreriaSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistoryCorreriaId('');
+                      setHistoryCorreriaSearch('');
+                    }}
+                    className={`absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold ${isDark ? 'text-violet-400 hover:text-violet-200' : 'text-slate-400 hover:text-slate-600'}`}
+                    title="Limpiar correría"
+                  >
+                    ✕
+                  </button>
+                )}
+                {showHistoryCorreriaDropdown && (
+                  <div className={`absolute left-0 right-0 mt-2 max-h-60 overflow-y-auto rounded-2xl shadow-xl border z-50 py-1 ${
+                    isDark ? 'bg-[#4a3a63] border-violet-600 text-violet-100' : 'bg-white border-slate-200 text-slate-800'
+                  }`}>
+                    {correriasForSelectedYear.length === 0 ? (
+                      <div className={`px-4 py-3 text-xs italic ${isDark ? 'text-violet-400' : 'text-slate-400'}`}>
+                        No hay correrías en {historyYear}
+                      </div>
+                    ) : (
+                      correriasForSelectedYear.map(c => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setHistoryCorreriaId(c.id);
+                            setHistoryCorreriaSearch(`${c.name}${c.year ? ` (${c.year})` : ''}`);
+                            setShowHistoryCorreriaDropdown(false);
+                          }}
+                          className={`w-full text-left px-4 py-2.5 text-sm font-semibold transition-colors ${
+                            historyCorreriaId === c.id
+                              ? isDark ? 'bg-violet-700 text-white' : 'bg-blue-50 text-blue-700'
+                              : isDark ? 'hover:bg-violet-700/50' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          {c.name} {c.year ? `(${c.year})` : ''}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <button onClick={handleStart} className={`w-full sm:w-auto px-8 py-4 sm:px-10 sm:py-5 text-white font-black rounded-[24px] sm:rounded-[28px] shadow-2xl hover:scale-105 active:scale-95 transition-all transition-colors duration-300 flex items-center justify-center gap-3 ${isDark ? 'bg-gradient-to-r from-violet-600 to-pink-600 shadow-violet-900/50' : 'bg-gradient-to-r from-blue-500 to-pink-500 shadow-blue-200'}`}>

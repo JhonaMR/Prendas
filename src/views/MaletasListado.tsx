@@ -158,8 +158,8 @@ const MaletasListado: React.FC<Props> = ({ state, user, updateState, onNavigate 
                         <table className="w-full">
                             <thead>
                                 <tr className={`border-b transition-colors ${isDark ? 'bg-[#3d2d52] border-violet-700' : 'bg-slate-50 border-slate-100'}`}>
-                                    {['Nombre', 'Correría', '# Refs', 'Recib.', 'Creada por', 'Acciones'].map(h => (
-                                        <th key={h} className={`px-6 py-4 ${h === 'Acciones' ? 'text-right' : h === '# Refs' || h === 'Recib.' ? 'text-center' : 'text-left'}`}>
+                                    {['Nombre', 'Correría', '# Refs', 'Recib.', 'Creada por', 'Fecha', 'Acciones'].map(h => (
+                                        <th key={h} className={`px-6 py-4 ${h === 'Acciones' ? 'text-right' : h === '# Refs' || h === 'Recib.' || h === 'Fecha' ? 'text-center' : 'text-left'} ${h === 'Fecha' ? 'w-28 px-3' : ''}`}>
                                             <span className={`text-[10px] font-black uppercase tracking-widest transition-colors ${isDark ? 'text-violet-400' : 'text-slate-400'}`}>{h}</span>
                                         </th>
                                     ))}
@@ -181,6 +181,14 @@ const MaletasListado: React.FC<Props> = ({ state, user, updateState, onNavigate 
                                             <span className={`inline-flex items-center justify-center w-10 h-10 rounded-full font-black transition-colors ${isDark ? 'bg-yellow-700/50 text-yellow-200' : 'bg-yellow-100 text-yellow-700'}`}>{maleta.numReferenciasRecibidas || 0}</span>
                                         </td>
                                         <td className={`px-6 py-4 font-bold text-sm transition-colors ${isDark ? 'text-violet-300' : 'text-slate-600'}`}>{maleta.createdBy}</td>
+                                        <td className={`px-3 py-4 text-center text-xs font-semibold whitespace-nowrap transition-colors ${isDark ? 'text-violet-400' : 'text-slate-500'}`}>
+                                            {(() => {
+                                                const raw = (maleta as any).createdAt || (maleta as any).created_at;
+                                                if (!raw) return '—';
+                                                const d = new Date(raw);
+                                                return isNaN(d.getTime()) ? String(raw).slice(0, 10) : d.toLocaleDateString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric' });
+                                            })()}
+                                        </td>
                                         <td className="px-6 py-4">
                                             <div className="flex items-center justify-end gap-2">
                                                 <button onClick={() => onNavigate('maletas-recibir', { id: maleta.id })} className={`px-4 py-2 rounded-lg hover:transition-colors font-bold text-sm ${isDark ? 'bg-yellow-700/50 text-yellow-200 hover:bg-yellow-700' : 'bg-yellow-50 text-yellow-600 hover:bg-yellow-100'}`}>Recibir</button>
